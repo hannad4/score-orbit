@@ -47,7 +47,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEvents
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Palette
@@ -95,6 +94,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
@@ -106,6 +106,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
@@ -121,7 +122,12 @@ import androidx.compose.ui.zIndex
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.scoreorbit.android.BuildConfig
+import com.scoreorbit.android.util.AppUpdater
+import com.scoreorbit.android.util.UpdateRelease
+import java.io.File
 import com.scoreorbit.android.model.Game
 import com.scoreorbit.android.model.Player
 import com.scoreorbit.android.model.Team
@@ -150,6 +156,18 @@ private val hapticLevels = listOf(
     "High" to 95,
 )
 
+/** Progress of the "Check for updates" action in Settings. */
+private sealed interface UpdateUiState {
+    data object Idle : UpdateUiState
+    data object Checking : UpdateUiState
+    data object UpToDate : UpdateUiState
+    data class Available(val version: String) : UpdateUiState
+    data class Downloading(val version: String, val percent: Int) : UpdateUiState
+    data class Ready(val version: String) : UpdateUiState
+    data object NeedsPermission : UpdateUiState
+    data class Failed(val reason: String) : UpdateUiState
+}
+
 /** Game settings: scoreboard identity, setup, and scoring rules. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -159,6 +177,89 @@ fun SettingsScreen(game: Game?, viewModel: ScoreViewModel, scrollState: ScrollSt
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
     val ctx = LocalContext.current
     val focusManager = LocalFocusManager.current
+    val updateScope = rememberCoroutineScope()
+    var updateState by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
+    var updateRelease by remember { mutableStateOf<UpdateRelease?>(null) }
+    var updateApk by remember { mutableStateOf<File?>(null) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+
+    fun startUpdateCheck() {
+        if (updateState is UpdateUiState.Checking || updateState is UpdateUiState.Downloading) return
+        updateState = UpdateUiState.Checking
+        updateScope.launch {
+            val release = runCatching { AppUpdater.fetchLatest() }.getOrNull()
+            if (release == null) {
+                updateState = UpdateUiState.Failed("Could not check for updates. Try again later.")
+                return@launch
+            }
+            if (!AppUpdater.isNewer(release.versionName, BuildConfig.VERSION_NAME)) {
+                updateState = UpdateUiState.UpToDate
+                return@launch
+            }
+            updateRelease = release
+            updateState = UpdateUiState.Available(release.versionName)
+            showUpdateDialog = true
+        }
+    }
+
+    fun downloadAndInstall() {
+        val release = updateRelease ?: return
+        if (updateState is UpdateUiState.Downloading) return
+        showUpdateDialog = false
+        updateState = UpdateUiState.Downloading(release.versionName, 0)
+        updateScope.launch {
+            val file = runCatching {
+                AppUpdater.download(ctx, release) { progress ->
+                    updateScope.launch {
+                        updateState = UpdateUiState.Downloading(release.versionName, (progress * 100).toInt())
+                    }
+                }
+            }.getOrNull()
+            if (file == null) {
+                updateState = UpdateUiState.Failed("Download failed. Check your connection.")
+                return@launch
+            }
+            updateApk = file
+            if (!AppUpdater.canInstall(ctx)) {
+                updateState = UpdateUiState.NeedsPermission
+                showUpdateDialog = true
+            } else if (AppUpdater.install(ctx, file)) {
+                updateState = UpdateUiState.Ready(release.versionName)
+            } else {
+                updateState = UpdateUiState.Failed("Could not open the installer.")
+            }
+        }
+    }
+
+    fun tryInstallDownloaded() {
+        val file = updateApk ?: return
+        if (!AppUpdater.canInstall(ctx)) {
+            AppUpdater.openInstallPermissionSettings(ctx)
+            return
+        }
+        if (AppUpdater.install(ctx, file)) {
+            updateState = UpdateUiState.Ready(updateRelease?.versionName ?: "")
+        } else {
+            updateState = UpdateUiState.Failed("Could not open the installer.")
+        }
+    }
+
+    // After the user grants install permission in system settings and comes
+    // back, hand the downloaded APK straight to the installer.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val latestUpdateState by rememberUpdatedState(updateState)
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME &&
+                latestUpdateState is UpdateUiState.NeedsPermission &&
+                updateApk != null && AppUpdater.canInstall(ctx)
+            ) {
+                tryInstallDownloaded()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -595,14 +696,38 @@ fun SettingsScreen(game: Game?, viewModel: ScoreViewModel, scrollState: ScrollSt
                 ListItem(
                     headlineContent = { Text("App version") },
                     supportingContent = {
-                        Text("v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                        Text(
+                            "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · " +
+                                when (val s = updateState) {
+                                    UpdateUiState.Idle -> "Tap to check for updates"
+                                    UpdateUiState.Checking -> "Checking for a new version…"
+                                    UpdateUiState.UpToDate -> "You have the latest version"
+                                    is UpdateUiState.Available -> "Version ${s.version} is available. Tap to update."
+                                    is UpdateUiState.Downloading -> "Downloading version ${s.version}… ${s.percent}%"
+                                    is UpdateUiState.Ready -> "Version ${s.version} downloaded. Tap to install."
+                                    UpdateUiState.NeedsPermission -> "Allow app installs to finish the update"
+                                    is UpdateUiState.Failed -> s.reason
+                                }
+                        )
                     },
                     leadingContent = {
                         Icon(
-                            Icons.Default.Info,
+                            Icons.Default.Refresh,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    },
+                    modifier = Modifier.clickable {
+                        when (updateState) {
+                            UpdateUiState.Idle,
+                            UpdateUiState.UpToDate,
+                            is UpdateUiState.Failed -> startUpdateCheck()
+                            is UpdateUiState.Available -> showUpdateDialog = true
+                            is UpdateUiState.Downloading,
+                            UpdateUiState.Checking -> Unit
+                            is UpdateUiState.Ready -> tryInstallDownloaded()
+                            UpdateUiState.NeedsPermission -> AppUpdater.openInstallPermissionSettings(ctx)
+                        }
                     },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                 )
@@ -632,6 +757,51 @@ fun SettingsScreen(game: Game?, viewModel: ScoreViewModel, scrollState: ScrollSt
                 )
             }
             Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+
+    if (showUpdateDialog) {
+        val state = updateState
+        when (state) {
+            is UpdateUiState.Available -> AlertDialog(
+                onDismissRequest = { showUpdateDialog = false },
+                icon = { Icon(Icons.Default.Refresh, contentDescription = null) },
+                title = { Text("Update available") },
+                text = {
+                    Column {
+                        Text("Version ${state.version} is on GitHub. Download it and open the Android installer now?")
+                        val notes = updateRelease?.releaseNotes.orEmpty()
+                        if (notes.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            ReleaseNotesText(notes)
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { downloadAndInstall() }) { Text("Update") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showUpdateDialog = false }) { Text("Later") }
+                },
+            )
+            UpdateUiState.NeedsPermission -> AlertDialog(
+                onDismissRequest = { showUpdateDialog = false },
+                icon = { Icon(Icons.Default.Refresh, contentDescription = null) },
+                title = { Text("Allow app installs") },
+                text = {
+                    Text("Android needs your permission to install the update. Open settings and allow Score Orbit to install unknown apps.")
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showUpdateDialog = false
+                        AppUpdater.openInstallPermissionSettings(ctx)
+                    }) { Text("Open settings") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showUpdateDialog = false }) { Text("Later") }
+                },
+            )
+            else -> Unit
         }
     }
 

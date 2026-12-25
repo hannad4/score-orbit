@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.ViewModelProvider
 import com.scoreorbit.android.viewmodel.ScoreViewModel
 import com.scoreorbit.android.viewmodel.ThemeMode
+import com.scoreorbit.android.ui.LaunchUpdateChecker
 import com.scoreorbit.android.ui.ScoreOrbitApp
 import com.scoreorbit.android.ui.theme.ScoreOrbitTheme
 
@@ -45,6 +46,7 @@ class MainActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     ScoreOrbitApp(viewModel = viewModel)
                 }
+                LaunchUpdateChecker()
             }
         }
     }

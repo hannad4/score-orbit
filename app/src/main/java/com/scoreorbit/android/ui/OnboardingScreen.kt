@@ -5,11 +5,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.text.InlineTextContent
-import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -23,19 +19,23 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Leaderboard
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -51,21 +51,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import com.scoreorbit.android.model.Game
 import com.scoreorbit.android.model.Player
 import com.scoreorbit.android.ui.theme.ScoreOrbitColors
@@ -80,10 +80,11 @@ private const val PAGE_COUNT = 6
 
 /**
  * First-run wizard. The welcome page offers two ways in: a quick start that
- * jumps straight to table setup, or a swipeable tour of the app's features
- * (dial, teams, winning, timer and history) that ends on the same setup page.
- * Setup is the only page that edits state — the player and team counts, live
- * on the game; everything else is words and pictures.
+ * jumps straight to table setup, or a swipeable walkthrough. Each tour page
+ * plays a looping animation of one action (spin to score, move a team
+ * player, rank the scores, use the top-bar tools) with short numbered steps
+ * under it. Setup is the only page that edits state — the player and team
+ * counts, live on the game; everything else is words and motion.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -171,7 +172,7 @@ fun OnboardingScreen(
                         Button(
                             onClick = { goTo(1) },
                             contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
-                        ) { Text("Take the tour") }
+                        ) { Text("Show me how") }
                     }
                     PAGE_SETUP -> {
                         TextButton(
@@ -198,25 +199,34 @@ fun OnboardingScreen(
     }
 }
 
-/** Shared page chrome: heading centered above the page content. */
+/** Shared page chrome: optional eyebrow, heading and subtitle above the content. */
 @Composable
 private fun WizardPage(
     title: String,
     subtitle: String? = null,
+    eyebrow: String? = null,
     content: @Composable () -> Unit,
 ) {
     val theme = MaterialTheme.colorScheme
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 28.dp, vertical = 24.dp),
+            .padding(horizontal = 24.dp, vertical = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Spacer(modifier = Modifier.weight(0.8f))
+        Spacer(modifier = Modifier.weight(0.6f))
+        if (eyebrow != null) {
+            Text(
+                eyebrow,
+                style = MaterialTheme.typography.labelMedium,
+                color = theme.primary,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+        }
         Text(title, style = MaterialTheme.typography.headlineMedium)
         if (subtitle != null) {
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 subtitle,
                 style = MaterialTheme.typography.bodyMedium,
@@ -224,64 +234,77 @@ private fun WizardPage(
                 textAlign = TextAlign.Center,
             )
         }
-        Spacer(modifier = Modifier.height(28.dp))
+        Spacer(modifier = Modifier.height(14.dp))
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.widthIn(max = 420.dp),
         ) { content() }
-        Spacer(modifier = Modifier.weight(1f))
+        Spacer(modifier = Modifier.weight(0.8f))
     }
 }
 
 /**
- * Bullet row with a colored dot marker. When the text points at something
- * the user taps on the board, pass it as [icon] and the actual glyph shows
- * inline in the sentence instead of words like "the history icon".
+ * Numbered action step for the walkthrough pages. Parts are plain [String]s
+ * and [ImageVector]s; an icon is drawn inline where the action's name would
+ * be (for example the Timer icon instead of the word "Timer").
  */
-private const val INLINE_ICON_ID = "ic"
-
 @Composable
-private fun WizardBullet(
-    color: Color,
-    prefix: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
-    suffix: String = "",
-) {
+private fun WizardStep(number: Int, vararg parts: Any) {
     val theme = MaterialTheme.colorScheme
-    val inline = if (icon == null) emptyMap() else mapOf(
-        INLINE_ICON_ID to InlineTextContent(
-            Placeholder(20.sp, 20.sp, PlaceholderVerticalAlign.TextCenter)
+    val icons = parts.filterIsInstance<ImageVector>()
+    val annotated = buildAnnotatedString {
+        var iconIndex = 0
+        parts.forEach { part ->
+            when (part) {
+                is String -> append(part)
+                is ImageVector -> appendInlineContent("step-icon-${iconIndex++}")
+            }
+        }
+    }
+    val inline = icons.mapIndexed { i, icon ->
+        "step-icon-$i" to InlineTextContent(
+            Placeholder(
+                width = 1.15.em,
+                height = 1.15.em,
+                placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
+            )
         ) {
             Icon(
                 icon,
                 contentDescription = null,
                 tint = theme.primary,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 2.dp),
             )
-        },
-    )
+        }
+    }.toMap()
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 10.dp),
+            .padding(vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             modifier = Modifier
-                .size(14.dp)
+                .size(24.dp)
                 .clip(CircleShape)
-                .background(color)
-        )
-        Spacer(modifier = Modifier.width(16.dp))
+                .background(theme.primaryContainer),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                "$number",
+                style = MaterialTheme.typography.labelMedium,
+                color = theme.onPrimaryContainer,
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
         Text(
-            buildAnnotatedString {
-                append(prefix)
-                if (icon != null) appendInlineContent(INLINE_ICON_ID, icon.name)
-                append(suffix)
-            },
-            inlineContent = inline,
-            style = MaterialTheme.typography.bodyLarge,
+            annotated,
+            style = MaterialTheme.typography.bodyMedium,
             color = theme.onSurfaceVariant,
+            inlineContent = inline,
+            modifier = Modifier.weight(1f, fill = false),
         )
     }
 }
@@ -338,24 +361,26 @@ private fun OrbitArt(modifier: Modifier = Modifier) {
 private fun WelcomePage() {
     WizardPage(
         title = "Welcome to Score Orbit",
+        subtitle = "A short walkthrough shows you how the app works.",
     ) {
-        OrbitArt(modifier = Modifier.size(230.dp))
+        OrbitArt(modifier = Modifier.size(220.dp))
     }
 }
 
-/** Tour page chrome: a tinted icon badge above the title and bullets. */
+/** Tour page chrome: a step label, a tinted icon badge, the demo, then steps. */
 @Composable
 private fun TourPage(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
+    step: String,
     title: String,
     subtitle: String? = null,
     content: @Composable () -> Unit,
 ) {
     val theme = MaterialTheme.colorScheme
-    WizardPage(title = title, subtitle = subtitle) {
+    WizardPage(title = title, subtitle = subtitle, eyebrow = step) {
         Box(
             modifier = Modifier
-                .size(72.dp)
+                .size(56.dp)
                 .clip(CircleShape)
                 .background(theme.primaryContainer),
             contentAlignment = Alignment.Center,
@@ -364,60 +389,69 @@ private fun TourPage(
                 icon,
                 contentDescription = null,
                 tint = theme.onPrimaryContainer,
-                modifier = Modifier.size(36.dp),
+                modifier = Modifier.size(28.dp),
             )
         }
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(12.dp))
         content()
     }
 }
 
 @Composable
 private fun SpinPage(game: Game) {
-    val dots = wizardDots()
-    WizardPage(
-        title = "How scoring works",
-        subtitle = "Everyone scores on the same dial.",
+    TourPage(
+        icon = Icons.Default.TouchApp,
+        step = "WATCH  ·  STEP 1 OF 4",
+        title = "How Scoring Works",
+        subtitle = "Drag your dot around the ring. One full turn adds ${game.rotationPoints} points.",
     ) {
-        OrbitArt(modifier = Modifier.size(150.dp))
-        Spacer(modifier = Modifier.height(12.dp))
-        WizardBullet(
-            dots[0],
-            "Drag your dot around the ring. A full turn scores ",
-            null,
-            "${game.rotationPoints} points",
-        )
-        WizardBullet(dots[1], "Let go and it springs back. Your points count.")
-        WizardBullet(dots[2], "Tap a score to turn which way it faces.")
-        WizardBullet(dots[3], "Long-press a score and drop it on another seat to swap players.")
+        SpinDemo(points = game.rotationPoints, modifier = Modifier.fillMaxWidth().height(230.dp))
+        Spacer(modifier = Modifier.height(8.dp))
+        WizardStep(1, "Press and hold a player's dot.")
+        WizardStep(2, "Drag it around the ring to change the point value.")
+        WizardStep(3, "Let go to lock the points in.")
     }
 }
 
 @Composable
 private fun TeamsPage() {
-    val dots = wizardDots()
     TourPage(
         icon = Icons.Default.Groups,
-        title = "Playing in teams",
-        subtitle = "Play solo, or split into up to 4 teams.",
+        step = "WATCH  ·  STEP 2 OF 4",
+        title = "Teams Mode",
+        subtitle = "Play solo, or split the table into teams with their own totals.",
     ) {
-        WizardBullet(dots[0], "Players are split evenly at random.")
-        WizardBullet(dots[1], "Each player still scores alone. Team totals sit beside the dials.")
-        WizardBullet(dots[2], "Drag a player onto another team's area to move them.")
+        TeamsDemo(modifier = Modifier.fillMaxWidth().height(220.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+        WizardStep(
+            1,
+            "Choose the number of teams you want in ",
+            Icons.Default.Settings,
+            ". Players will be split evenly at random.",
+        )
+        WizardStep(2, "Each player's score will add up to their team's total.")
+        WizardStep(3, "Drag player names between teams to change their assignment.")
     }
 }
 
 @Composable
 private fun WinningPage() {
-    val dots = wizardDots()
     TourPage(
         icon = Icons.Default.EmojiEvents,
-        title = "Know who's winning",
+        step = "WATCH  ·  STEP 3 OF 4",
+        title = "Leaderboard",
+        subtitle = "Scores rank themselves. The top three get trophies.",
     ) {
-        WizardBullet(dots[0], "Trophies mark the top three scores.")
-        WizardBullet(dots[1], "Tap ", Icons.Default.Leaderboard, " to see every score.")
-        WizardBullet(dots[2], "Pick ", Icons.Default.Settings, " whether highest or lowest wins.")
-        WizardBullet(dots[3], "Set a Score Goal and the game ends in confetti. Leave it blank to keep going.")
+        WinningDemo(modifier = Modifier.fillMaxWidth().height(190.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+        WizardStep(1, "Trophy badges will be shown for 1st, 2nd, and 3rd place.")
+        WizardStep(2, "Tap ", Icons.Default.Leaderboard, " to see all standings.")
+        WizardStep(
+            3,
+            "Additional leaderboard options are available in ",
+            Icons.Default.Settings,
+            ", like Highest/Lowest score wins and Score to win goals.",
+        )
     }
 }
 
@@ -425,12 +459,24 @@ private fun WinningPage() {
 private fun ToolsPage() {
     TourPage(
         icon = Icons.Default.Timer,
-        title = "Handy extras",
-        subtitle = "All of these live in the top bar of the board.",
+        step = "WATCH  ·  STEP 4 OF 4",
+        title = "Additional Tools",
+        subtitle = "History, timer and settings sit in the top bar of the board.",
     ) {
-        WizardBullet(wizardDots()[0], "Tap ", Icons.Default.History, " to undo or redo a score.")
-        WizardBullet(wizardDots()[1], "Tap ", Icons.Default.Timer, " to set a countdown timer.")
-        WizardBullet(wizardDots()[2], "Tap ", Icons.Default.Settings, " for teams, scoring rules, Score Goal and more.")
+        ToolsDemo(modifier = Modifier.fillMaxWidth().height(236.dp))
+        Spacer(modifier = Modifier.height(8.dp))
+        WizardStep(
+            1,
+            "Tap ",
+            Icons.Default.History,
+            " to see all tallies that have been done, and ",
+            Icons.AutoMirrored.Filled.Undo,
+            "/",
+            Icons.AutoMirrored.Filled.Redo,
+            " for each score change.",
+        )
+        WizardStep(2, "Tap ", Icons.Default.Timer, " to set a round countdown alarm.")
+        WizardStep(3, "Tap ", Icons.Default.Settings, " to see even more detailed options.")
     }
 }
 
@@ -449,7 +495,7 @@ private fun TableSetupPage(game: Game, viewModel: ScoreViewModel) {
         )
     }
     WizardPage(
-        title = "Set your table",
+        title = "Set Your Table",
         subtitle = "Set up tonight's game. You can change any of this later in Settings.",
     ) {
         Card(
